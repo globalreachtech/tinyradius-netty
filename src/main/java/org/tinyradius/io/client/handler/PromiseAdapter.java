@@ -1,16 +1,21 @@
 package org.tinyradius.io.client.handler;
 
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.MessageToMessageCodec;
+import io.netty.channel.ChannelPromise;
 import io.netty.util.concurrent.Promise;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.tinyradius.core.RadiusPacketException;
 import org.tinyradius.core.packet.response.RadiusResponse;
+import org.tinyradius.io.SimpleChannelDuplexHandler;
 import org.tinyradius.io.client.PendingRequestCtx;
 
-import java.util.*;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -18,11 +23,12 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.tinyradius.core.attribute.AttributeTypes.PROXY_STATE;
 
 /**
- * ClientHandler that matches requests/response by appending Proxy-State attribute to
- * outbound packets. This avoids the problem with mismatched requests/responses when using
- * packet id, which is limited to 256 unique IDs.
+ * {@link SimpleChannelDuplexHandler} that matches requests and responses by appending a {@code Proxy-State}
+ * attribute to outbound packets and resolving the corresponding {@link Promise} on inbound responses.
+ * This avoids the problem with mismatched requests/responses when using packet id, which is limited
+ * to 256 unique IDs.
  */
-public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, PendingRequestCtx> {
+public class PromiseAdapter extends SimpleChannelDuplexHandler<RadiusResponse, PendingRequestCtx> {
 
     private static final Logger log = LogManager.getLogger(PromiseAdapter.class);
     private final Map<String, Request> requests;
@@ -32,7 +38,8 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
      *
      * @param mapSupplier The supplier that provides the map for storing pending requests.
      */
-    public PromiseAdapter(Supplier<Map<String, Request>> mapSupplier) {
+    public PromiseAdapter(@NonNull Supplier<Map<String, Request>> mapSupplier) {
+        super(RadiusResponse.class, PendingRequestCtx.class);
         this.requests = mapSupplier.get();
     }
 
@@ -47,7 +54,7 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
      * {@inheritDoc}
      */
     @Override
-    protected void encode(@NonNull ChannelHandlerContext ctx, @NonNull PendingRequestCtx msg, @NonNull List<Object> out) {
+    protected void handleOutbound(@NonNull ChannelHandlerContext ctx, @NonNull PendingRequestCtx msg, @NonNull ChannelPromise promise) {
         var packet = msg.getRequest();
         var requestId = UUID.randomUUID().toString();
 
@@ -64,10 +71,11 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
             requests.put(requestId, new Request(msg.getEndpoint().secret(), encodedRequest.getAuthenticator(), encodedRequest.getId(), msg.getResponse()));
             log.debug("Adding {} to pending requests", requestId);
 
-            out.add(new PendingRequestCtx(encodedRequest, msg.getEndpoint(), msg.getResponse()));
+            ctx.write(new PendingRequestCtx(encodedRequest, msg.getEndpoint(), msg.getResponse()), promise);
         } catch (RadiusPacketException e) {
             log.warn("Could not encode packet", e);
             msg.getResponse().tryFailure(e);
+            promise.tryFailure(e);
         }
     }
 
@@ -75,8 +83,7 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
      * {@inheritDoc}
      */
     @Override
-    protected void decode(@NonNull ChannelHandlerContext ctx, @NonNull RadiusResponse msg, @NonNull List<Object> out) {
-
+    protected void handleInbound(@NonNull ChannelHandlerContext ctx, @NonNull RadiusResponse msg) {
         // retrieve my Proxy-State attribute (the last)
         var proxyStates = msg.getAttributes(PROXY_STATE);
         if (proxyStates.isEmpty()) {
@@ -120,9 +127,12 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
      * @param id      The packet identifier.
      * @param promise The promise to be completed when a matching response is received.
      */
-    public record Request(String secret, byte[] auth, int id, Promise<RadiusResponse> promise) {
+    public record Request(@NonNull String secret, byte @Nullable [] auth, int id, @NonNull Promise<RadiusResponse> promise) {
+        /**
+         * {@inheritDoc}
+         */
         @Override
-        public boolean equals(Object o) {
+        public boolean equals(@Nullable Object o) {
             if (!(o instanceof Request request)) return false;
             return id == request.id
                     && Objects.deepEquals(auth, request.auth)
@@ -130,9 +140,25 @@ public class PromiseAdapter extends MessageToMessageCodec<RadiusResponse, Pendin
                     && Objects.equals(promise, request.promise);
         }
 
+        /**
+         * {@inheritDoc}
+         */
         @Override
         public int hashCode() {
             return Objects.hash(secret, Arrays.hashCode(auth), id, promise);
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @NonNull
+        @Override
+        public String toString() {
+            return "Request{" +
+                    "id=" + id +
+                    ", auth=" + Arrays.toString(auth) +
+                    ", promise=" + promise +
+                    '}';
         }
     }
 
