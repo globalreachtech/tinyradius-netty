@@ -3,6 +3,7 @@ package org.tinyradius.io;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -70,6 +71,50 @@ class SimpleChannelDuplexHandlerTest {
         handler.write(ctx, otherOutbound, channelPromise);
         assertEquals(List.of(42), handledOutbound);
         verify(ctx).write(otherOutbound, channelPromise);
+
+        verifyNoMoreInteractions(ctx);
+    }
+
+    @Test
+    void overriddenAcceptMethodsFilterMatchingTypes() throws Exception {
+        var handledInbound = new ArrayList<String>();
+        var handledOutbound = new ArrayList<Integer>();
+
+        var handler = new SimpleChannelDuplexHandler<>(String.class, Integer.class) {
+            @Override
+            protected boolean acceptInboundMessage(@Nullable Object msg) {
+                return super.acceptInboundMessage(msg) && !((String) msg).isEmpty();
+            }
+
+            @Override
+            protected boolean acceptOutboundMessage(@Nullable Object msg) {
+                return super.acceptOutboundMessage(msg) && ((Integer) msg) > 0;
+            }
+
+            @Override
+            protected void handleInbound(@NonNull ChannelHandlerContext ctx, @NonNull String msg) {
+                handledInbound.add(msg);
+            }
+
+            @Override
+            protected void handleOutbound(@NonNull ChannelHandlerContext ctx, @NonNull Integer msg, @NonNull ChannelPromise promise) {
+                handledOutbound.add(msg);
+                ctx.write(msg, promise);
+            }
+        };
+
+        // accepted vs rejected inbound of type I
+        handler.channelRead(ctx, "ok");
+        handler.channelRead(ctx, "");
+        assertEquals(List.of("ok"), handledInbound);
+        verify(ctx).fireChannelRead("");
+
+        // accepted vs rejected outbound of type O
+        handler.write(ctx, 1, channelPromise);
+        handler.write(ctx, 0, channelPromise);
+        assertEquals(List.of(1), handledOutbound);
+        verify(ctx).write(1, channelPromise);
+        verify(ctx).write(0, channelPromise);
 
         verifyNoMoreInteractions(ctx);
     }

@@ -84,7 +84,9 @@ public abstract class SimpleChannelDuplexHandler<I, O> extends ChannelDuplexHand
      * <p>
      * Unlike {@link io.netty.channel.SimpleChannelInboundHandler}, this handler does not
      * automatically release {@code msg}; implementations that forward {@code msg} may pass it
-     * directly to {@link ChannelHandlerContext#fireChannelRead(Object)}.
+     * directly to {@link ChannelHandlerContext#fireChannelRead(Object)}, while implementations
+     * that consume a {@link io.netty.util.ReferenceCounted} message without forwarding it are
+     * responsible for releasing it.
      *
      * @param ctx the {@link ChannelHandlerContext}
      * @param msg the inbound message to handle
@@ -94,6 +96,10 @@ public abstract class SimpleChannelDuplexHandler<I, O> extends ChannelDuplexHand
 
     /**
      * Handles an outbound message of type {@code O}.
+     * <p>
+     * Implementations do not have {@code msg} automatically released and are responsible for
+     * forwarding or completing {@code promise} (for example, by passing it to
+     * {@link ChannelHandlerContext#write(Object, ChannelPromise)} or failing it on error).
      *
      * @param ctx     the {@link ChannelHandlerContext}
      * @param msg     the outbound message to handle
