@@ -1,6 +1,7 @@
 package org.tinyradius.io.server.handler;
 
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.Timer;
 import org.junit.jupiter.api.AutoClose;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.tinyradius.core.RadiusPacketException;
 import org.tinyradius.core.dictionary.DefaultDictionary;
 import org.tinyradius.core.dictionary.Dictionary;
 import org.tinyradius.core.packet.request.RadiusRequest;
@@ -17,16 +17,13 @@ import org.tinyradius.io.RadiusEndpoint;
 import org.tinyradius.io.server.RequestCtx;
 
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.Collections;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.*;
 import static org.tinyradius.core.packet.PacketType.ACCESS_ACCEPT;
 import static org.tinyradius.core.packet.PacketType.ACCOUNTING_REQUEST;
 
@@ -41,8 +38,11 @@ class BasicCachingHandlerTest {
     @Mock
     private ChannelHandlerContext ctx;
 
+    @Mock
+    private ChannelPromise channelPromise;
+
     @Test
-    void cacheHitAndTimeout() throws RadiusPacketException {
+    void cacheHitAndTimeout() throws Exception {
         var basicCachingHandler = new BasicCachingHandler(timer, 500);
 
         var request = RadiusRequest.create(dictionary, ACCOUNTING_REQUEST, (byte) 100, null, Collections.emptyList()).encodeRequest("test");
@@ -50,54 +50,43 @@ class BasicCachingHandlerTest {
         var responseContext = requestCtx.withResponse(RadiusResponse.create(dictionary, ACCESS_ACCEPT, (byte) 100, null, Collections.emptyList()));
 
         // cache miss
-        var in1 = new ArrayList<>();
-        basicCachingHandler.decode(ctx, requestCtx, in1);
-        assertEquals(1, in1.size());
-        assertTrue(in1.contains(requestCtx));
+        basicCachingHandler.channelRead(ctx, requestCtx);
+        verify(ctx, times(1)).fireChannelRead(requestCtx);
 
         // cache miss again if no response
-        var in2 = new ArrayList<>();
-        basicCachingHandler.decode(ctx, requestCtx, in2);
-        assertEquals(1, in2.size());
-        assertTrue(in2.contains(requestCtx));
+        basicCachingHandler.channelRead(ctx, requestCtx);
+        verify(ctx, times(2)).fireChannelRead(requestCtx);
 
         // response
-        var in3 = new ArrayList<>();
-        basicCachingHandler.encode(ctx, responseContext, in3);
-
-        // ctx only used if cache hits (to flush response)
-        verifyNoInteractions(ctx);
+        basicCachingHandler.write(ctx, responseContext, channelPromise);
+        verify(ctx).write(responseContext, channelPromise);
+        verifyNoMoreInteractions(ctx);
 
         // cache hit
-        var in4 = new ArrayList<>();
-        basicCachingHandler.decode(ctx, requestCtx, in4);
-        assertEquals(0, in4.size());
+        basicCachingHandler.channelRead(ctx, requestCtx);
 
         // cache hit again
-        var in5 = new ArrayList<>();
-        basicCachingHandler.decode(ctx, requestCtx, in5);
-        assertEquals(0, in5.size());
+        basicCachingHandler.channelRead(ctx, requestCtx);
 
-        // check 2 cache hits
+        // check 2 cache hits and no additional fireChannelRead calls
         verify(ctx, times(2)).writeAndFlush(responseContext);
+        verify(ctx, times(2)).fireChannelRead(requestCtx);
+
+        clearInvocations(ctx);
 
         // assert cache miss, but only after 500ms (cache timeout)
         await().atLeast(500, MILLISECONDS).untilAsserted(() -> {
-            var in6 = new ArrayList<>();
-            basicCachingHandler.decode(ctx, requestCtx, in6);
-            assertEquals(1, in6.size());
-            assertTrue(in6.contains(requestCtx));
+            basicCachingHandler.channelRead(ctx, requestCtx);
+            verify(ctx).fireChannelRead(requestCtx);
         });
 
         // cache miss again if no response
-        var in7 = new ArrayList<>();
-        basicCachingHandler.decode(ctx, requestCtx, in7);
-        assertEquals(1, in7.size());
-        assertTrue(in7.contains(requestCtx));
+        basicCachingHandler.channelRead(ctx, requestCtx);
+        verify(ctx, times(2)).fireChannelRead(requestCtx);
     }
 
     @Test
-    void cacheMissOnDifferentPacketFields() throws RadiusPacketException {
+    void cacheMissOnDifferentPacketFields() throws Exception {
         var basicCachingHandler = new BasicCachingHandler(timer, 5000);
 
         var req1 = RadiusRequest.create(dictionary, ACCOUNTING_REQUEST, (byte) 100, null, Collections.emptyList()).encodeRequest("test");
@@ -109,22 +98,39 @@ class BasicCachingHandlerTest {
 
         var ctx1 = new RequestCtx(req1, ep1);
         var resp1 = ctx1.withResponse(RadiusResponse.create(dictionary, ACCESS_ACCEPT, (byte) 100, null, Collections.emptyList()));
-        basicCachingHandler.encode(ctx, resp1, new ArrayList<>());
+        basicCachingHandler.write(ctx, resp1, channelPromise);
+        verify(ctx).write(resp1, channelPromise);
 
         // diff id -> miss
-        var outDiffId = new ArrayList<>();
-        basicCachingHandler.decode(ctx, new RequestCtx(reqDiffId, ep1), outDiffId);
-        assertEquals(1, outDiffId.size());
+        var reqDiffIdCtx = new RequestCtx(reqDiffId, ep1);
+        basicCachingHandler.channelRead(ctx, reqDiffIdCtx);
+        verify(ctx).fireChannelRead(reqDiffIdCtx);
 
         // diff auth -> miss
-        var outDiffAuth = new ArrayList<>();
-        basicCachingHandler.decode(ctx, new RequestCtx(reqDiffAuth, ep1), outDiffAuth);
-        assertEquals(1, outDiffAuth.size());
+        var reqDiffAuthCtx = new RequestCtx(reqDiffAuth, ep1);
+        basicCachingHandler.channelRead(ctx, reqDiffAuthCtx);
+        verify(ctx).fireChannelRead(reqDiffAuthCtx);
 
         // diff remoteAddress -> miss
-        var outDiffAddr = new ArrayList<>();
-        basicCachingHandler.decode(ctx, new RequestCtx(req1, ep2), outDiffAddr);
-        assertEquals(1, outDiffAddr.size());
+        var reqDiffAddrCtx = new RequestCtx(req1, ep2);
+        basicCachingHandler.channelRead(ctx, reqDiffAddrCtx);
+        verify(ctx).fireChannelRead(reqDiffAddrCtx);
+
+        verify(ctx, never()).writeAndFlush(any());
+    }
+
+    @Test
+    void passThroughNonRadiusMessages() throws Exception {
+        var basicCachingHandler = new BasicCachingHandler(timer, 5000);
+        var inboundMsg = "inboundMessage";
+        var outboundMsg = "outboundMessage";
+
+        basicCachingHandler.channelRead(ctx, inboundMsg);
+        verify(ctx).fireChannelRead(inboundMsg);
+
+        basicCachingHandler.write(ctx, outboundMsg, channelPromise);
+        verify(ctx).write(outboundMsg, channelPromise);
+        verifyNoMoreInteractions(ctx);
     }
 
     @Test

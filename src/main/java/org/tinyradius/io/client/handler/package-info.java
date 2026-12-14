@@ -5,7 +5,7 @@
  * that handle various aspects of RADIUS client functionality:
  * <ul>
  *   <li><b>ClientDatagramCodec</b>: Decodes incoming RADIUS packets and encodes outgoing</li>
- *   <li><b>PromiseAdapter</b>: Converts async responses to blocking promises</li>
+ *   <li><b>PromiseAdapter</b>: Duplex handler that correlates requests and responses via Proxy-State and resolves their promises</li>
  *   <li><b>BlacklistHandler</b>: Filters requests to blacklisted endpoints</li>
  * </ul>
  * <p>
