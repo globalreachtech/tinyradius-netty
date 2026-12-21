@@ -2,6 +2,7 @@ package org.tinyradius.io;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.embedded.EmbeddedChannel;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -144,5 +145,50 @@ class SimpleChannelDuplexHandlerTest {
                 // no-op
             }
         });
+    }
+
+    @Test
+    void worksInEmbeddedChannelPipeline() {
+        var handledInbound = new ArrayList<String>();
+        var handledOutbound = new ArrayList<Integer>();
+
+        var handler = new SimpleChannelDuplexHandler<>(String.class, Integer.class) {
+            @Override
+            protected void handleInbound(@NonNull ChannelHandlerContext ctx, @NonNull String msg) {
+                handledInbound.add(msg);
+                ctx.fireChannelRead("handled:" + msg);
+            }
+
+            @Override
+            protected void handleOutbound(@NonNull ChannelHandlerContext ctx, @NonNull Integer msg, @NonNull ChannelPromise promise) {
+                handledOutbound.add(msg);
+                ctx.write(msg * 2, promise);
+            }
+        };
+
+        var channel = new EmbeddedChannel(handler);
+        try {
+            // matching inbound -> handled & transformed
+            assertTrue(channel.writeInbound("hello"));
+            assertEquals("handled:hello", channel.readInbound());
+            assertEquals(List.of("hello"), handledInbound);
+
+            // non-matching inbound -> forwarded unchanged
+            assertTrue(channel.writeInbound(99));
+            assertEquals(99, channel.<Integer>readInbound());
+            assertEquals(List.of("hello"), handledInbound);
+
+            // matching outbound -> handled & transformed
+            assertTrue(channel.writeOutbound(21));
+            assertEquals(42, channel.<Integer>readOutbound());
+            assertEquals(List.of(21), handledOutbound);
+
+            // non-matching outbound -> forwarded unchanged
+            assertTrue(channel.writeOutbound("passThrough"));
+            assertEquals("passThrough", channel.readOutbound());
+            assertEquals(List.of(21), handledOutbound);
+        } finally {
+            assertFalse(channel.finish());
+        }
     }
 }
