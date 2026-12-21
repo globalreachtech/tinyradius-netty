@@ -6,7 +6,7 @@
  * <ul>
  *   <li><b>ServerPacketCodec</b>: Decodes incoming RADIUS packets and encodes outgoing responses</li>
  *   <li><b>RequestHandler</b>: User-defined handler for processing requests and generating responses</li>
- *   <li><b>BasicCachingHandler</b>: Caches responses for handling retransmissions</li>
+ *   <li><b>BasicCachingHandler</b>: Duplex handler that caches outbound responses to handle retransmissions</li>
  *   <li><b>ProxyHandler</b>: Forwards requests to upstream RADIUS servers</li>
  * </ul>
  * <p>

@@ -1,18 +1,18 @@
 package org.tinyradius.io.server.handler;
 
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.handler.codec.MessageToMessageCodec;
+import io.netty.channel.ChannelPromise;
 import io.netty.util.Timer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import org.tinyradius.io.SimpleChannelDuplexHandler;
 import org.tinyradius.io.server.RequestCtx;
 import org.tinyradius.io.server.ResponseCtx;
 
 import java.net.InetSocketAddress;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,9 +20,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 /**
- * Simple caching handler backed by ConcurrentHashMap, invalidates using {@link Timer}.
+ * Simple {@link SimpleChannelDuplexHandler} caching handler backed by {@link ConcurrentHashMap},
+ * invalidating cached responses using a {@link Timer}.
  */
-public class BasicCachingHandler extends MessageToMessageCodec<RequestCtx, ResponseCtx> {
+public class BasicCachingHandler extends SimpleChannelDuplexHandler<RequestCtx, ResponseCtx> {
 
     private static final Logger log = LogManager.getLogger(BasicCachingHandler.class);
     private final Timer timer;
@@ -36,31 +37,30 @@ public class BasicCachingHandler extends MessageToMessageCodec<RequestCtx, Respo
      * @param timer the timer used for cache eviction
      * @param ttlMs the time to live for cached items in milliseconds
      */
-    public BasicCachingHandler(Timer timer, int ttlMs) {
+    public BasicCachingHandler(@NonNull Timer timer, int ttlMs) {
+        super(RequestCtx.class, ResponseCtx.class);
         this.timer = timer;
         this.ttlMs = ttlMs;
     }
 
     /**
-     * Called when a request is not found in the cache.
+     * Called when an inbound request is not found in the cache.
      *
      * @param ctx        ChannelHandlerContext
      * @param requestCtx inbound request context
-     * @param out        list to which decoded messages should be added
      */
-    protected void onMiss(ChannelHandlerContext ctx, RequestCtx requestCtx, List<Object> out) {
-        out.add(requestCtx);
+    protected void onMiss(@NonNull ChannelHandlerContext ctx, @NonNull RequestCtx requestCtx) {
+        ctx.fireChannelRead(requestCtx);
     }
 
     /**
-     * Called when a request is found in the cache.
+     * Called when an inbound request is found in the cache.
      *
      * @param ctx         ChannelHandlerContext
      * @param requestCtx  inbound request context
-     * @param responseCtx outbound response context
-     * @param out         list to which decoded messages should be added
+     * @param responseCtx cached outbound response context
      */
-    protected void onHit(ChannelHandlerContext ctx, RequestCtx requestCtx, ResponseCtx responseCtx, List<Object> out) {
+    protected void onHit(@NonNull ChannelHandlerContext ctx, @NonNull RequestCtx requestCtx, @NonNull ResponseCtx responseCtx) {
         ctx.writeAndFlush(responseCtx);
     }
 
@@ -68,16 +68,16 @@ public class BasicCachingHandler extends MessageToMessageCodec<RequestCtx, Respo
      * {@inheritDoc}
      */
     @Override
-    protected void decode(ChannelHandlerContext ctx, RequestCtx requestCtx, List<Object> out) {
+    protected void handleInbound(@NonNull ChannelHandlerContext ctx, @NonNull RequestCtx requestCtx) {
         var packet = Packet.from(requestCtx);
         var responseContext = requests.get(packet);
 
         if (responseContext != null) {
             log.debug("Cache hit, resending response, id: {}, remote address: {}", packet.id, packet.remoteAddress);
-            onHit(ctx, requestCtx, responseContext, out);
+            onHit(ctx, requestCtx, responseContext);
         } else {
             log.debug("Cache miss, handling request, id: {}, remote address: {}", packet.id, packet.remoteAddress);
-            onMiss(ctx, requestCtx, out);
+            onMiss(ctx, requestCtx);
         }
     }
 
@@ -85,11 +85,11 @@ public class BasicCachingHandler extends MessageToMessageCodec<RequestCtx, Respo
      * {@inheritDoc}
      */
     @Override
-    protected void encode(ChannelHandlerContext ctx, ResponseCtx msg, List<Object> out) {
+    protected void handleOutbound(@NonNull ChannelHandlerContext ctx, @NonNull ResponseCtx msg, @NonNull ChannelPromise promise) {
         var packet = Packet.from(msg);
         requests.put(packet, msg);
         timer.newTimeout(t -> requests.remove(packet), ttlMs, MILLISECONDS);
-        out.add(msg);
+        ctx.write(msg, promise);
     }
 
     /**
